@@ -1,6 +1,34 @@
-import { createLead, enforceRateLimit, getTenantContext, listLeads } from "@/lib/backend";
-import { durableRateLimit } from "@/lib/redis";
-import { sessionContext } from "@/lib/auth";
+import { publicContext, requireContext, sessionContext } from "@/lib/auth";
+import { createLead, listLeads, WRITE_ROLES } from "@/lib/backend";
+import { errorResponse, readJson } from "@/lib/http";
+import { pushLeadToHubspot } from "@/lib/hubspot";
+import { clientKey, throttle } from "@/lib/redis";
+
 export const dynamic = "force-dynamic";
-export async function GET(request: Request) { return Response.json({ data: await listLeads(await sessionContext(request)) }); }
-export async function POST(request: Request) { try { enforceRateLimit(request); if (!(await durableRateLimit(`leads:${request.headers.get("x-forwarded-for") ?? "local"}`))) return Response.json({ error: "RATE_LIMITED" }, { status: 429 }); const context = await sessionContext(request); if (!context.tenantId) return Response.json({ error: "UNAUTHENTICATED" }, { status: 401 }); return Response.json({ data: await createLead(context, await request.json()) }, { status: 201 }); } catch (error) { const message = error instanceof Error ? error.message : "INVALID_INPUT"; return Response.json({ error: message }, { status: message === "RATE_LIMITED" ? 429 : 400 }); } }
+
+export async function GET() {
+  try {
+    const context = await requireContext(WRITE_ROLES);
+    return Response.json({ data: await listLeads(context) });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/**
+ * Public endpoint used by the website's lead form. Signed-in members create the lead in their own
+ * workspace; anonymous submissions go to the public workspace.
+ */
+export async function POST(request: Request) {
+  try {
+    await throttle(`leads:${clientKey(request)}`, 20);
+    const context = (await sessionContext()) ?? (await publicContext());
+    const lead = await createLead(context, await readJson(request));
+    // Only website leads go to the platform's CRM; a customer workspace's own leads stay in that workspace.
+    const isWebsiteLead = lead.tenantId === (await publicContext()).tenantId;
+    const hubspotId = isWebsiteLead ? await pushLeadToHubspot(lead) : null;
+    return Response.json({ data: hubspotId ? { ...lead, hubspotId } : lead }, { status: 201 });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}

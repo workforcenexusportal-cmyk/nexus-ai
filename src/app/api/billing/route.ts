@@ -1,5 +1,33 @@
-import { getTenantContext, requireRole } from "@/lib/backend";
+import { z } from "zod";
+import { requireContext } from "@/lib/auth";
+import { ADMIN_ROLES } from "@/lib/backend";
+import { billingOverview, createCheckout } from "@/lib/billing";
+import { appOrigin } from "@/lib/config";
+import { errorResponse, parseInput, readJson } from "@/lib/http";
+import { throttle } from "@/lib/redis";
+
 export const dynamic = "force-dynamic";
-const plans = [{ id: "pilot", name: "Transformation Sprint", price: "€2,500–€10,000", interval: "fixed", features: ["Defined workflow scope", "ROI model", "Production path"] }, { id: "growth", name: "Growth", price: "€2,999", interval: "month", features: ["10 AI agents", "10,000 tasks", "Priority support"] }, { id: "scale", name: "Scale", price: "€7,999", interval: "month", features: ["Unlimited workflows", "Advanced analytics", "Dedicated success"] }, { id: "enterprise", name: "Enterprise", price: "Custom", interval: "contract", features: ["SSO and SCIM", "Data residency", "SLA and dedicated support"] }];
-export async function GET(request: Request) { return Response.json({ data: { tenantId: getTenantContext(request).tenantId, plan: "pilot", status: "trial", plans } }); }
-export async function POST(request: Request) { try { const context = getTenantContext(request); requireRole(context, ["owner", "admin"]); const body = await request.json() as { plan?: string }; const plan = plans.find(item => item.id === body.plan); if (!plan) return Response.json({ error: "PLAN_NOT_FOUND" }, { status: 400 }); return Response.json({ data: { checkoutRequired: true, plan: plan.id, message: "Connect Stripe Checkout in the deployment environment to create the live subscription." } }, { status: 202 }); } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "FORBIDDEN" }, { status: 403 }); } }
+
+const bodySchema = z.object({ plan: z.string().trim().min(1).max(40) });
+
+export async function GET() {
+  try {
+    const context = await requireContext();
+    return Response.json({ data: await billingOverview(context) });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Starts a Stripe Checkout session and returns the URL to send the browser to. */
+export async function POST(request: Request) {
+  try {
+    const context = await requireContext(ADMIN_ROLES);
+    await throttle(`billing:${context.tenantId}`, 10);
+    const body = parseInput(bodySchema, await readJson(request));
+    const url = await createCheckout(context, body.plan, appOrigin(request));
+    return Response.json({ data: { url } }, { status: 201 });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
