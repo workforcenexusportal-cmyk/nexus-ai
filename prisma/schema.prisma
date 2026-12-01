@@ -30,26 +30,34 @@ enum WorkflowStatus {
 }
 
 model Tenant {
-  id          String        @id @default(cuid())
-  name        String
-  slug        String        @unique
-  region      String        @default("eu-central")
-  createdAt   DateTime      @default(now())
-  users       User[]
-  leads       Lead[]
-  workflows   Workflow[]
-  agents      Agent[]
-  auditEvents AuditEvent[]
+  id             String          @id @default(cuid())
+  name           String
+  slug           String          @unique
+  region         String          @default("eu-central")
+  createdAt      DateTime        @default(now())
+  users          User[]
+  leads          Lead[]
+  workflows      Workflow[]
+  workflowRuns   WorkflowRun[]
+  agents         Agent[]
+  agentTasks     AgentTask[]
+  auditEvents    AuditEvent[]
+  usageEvents    UsageEvent[]
+  documents      Document[]
+  documentChunks DocumentChunk[]
+  subscription   Subscription?
 }
 
 model User {
-  id        String   @id @default(cuid())
-  tenantId  String
-  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  email     String
-  name      String
-  role      Role     @default(VIEWER)
-  createdAt DateTime @default(now())
+  id           String   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  email        String
+  name         String
+  role         Role     @default(VIEWER)
+  // Format: scrypt$<salt hex>$<key hex>. Users without a hash cannot sign in.
+  passwordHash String?
+  createdAt    DateTime @default(now())
 
   @@unique([tenantId, email])
   @@index([tenantId, role])
@@ -65,11 +73,13 @@ model Lead {
   source    String
   score     Int        @default(0)
   status    LeadStatus @default(NEW)
+  hubspotId String?
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, createdAt])
+  @@index([tenantId, hubspotId])
 }
 
 model Workflow {
@@ -82,22 +92,68 @@ model Workflow {
   version    Int            @default(1)
   createdAt  DateTime       @default(now())
   updatedAt  DateTime       @updatedAt
+  runs       WorkflowRun[]
 
   @@index([tenantId, status])
 }
 
+model WorkflowRun {
+  id          String    @id @default(cuid())
+  tenantId    String
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workflowId  String
+  workflow    Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  // running | waiting_approval | completed | failed | rejected
+  status      String    @default("running")
+  input       String
+  // Snapshot of the steps at start time, with each step's status and output.
+  steps       Json
+  currentStep Int       @default(0)
+  error       String?
+  startedById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  finishedAt  DateTime?
+
+  @@index([tenantId, workflowId, createdAt])
+}
+
 model Agent {
-  id            String   @id @default(cuid())
+  id            String      @id @default(cuid())
   tenantId      String
-  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   name          String
-  status        String   @default("idle")
+  status        String      @default("idle")
+  // { instructions: string, model?: string }
   configuration Json
-  version       Int      @default(1)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  version       Int         @default(1)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  tasks         AgentTask[]
 
   @@index([tenantId, status])
+}
+
+model AgentTask {
+  id           String    @id @default(cuid())
+  tenantId     String
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  agentId      String
+  agent        Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  // running | completed | failed
+  status       String    @default("running")
+  input        String
+  output       String?
+  error        String?
+  model        String?
+  inputTokens  Int       @default(0)
+  outputTokens Int       @default(0)
+  createdById  String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  finishedAt   DateTime?
+
+  @@index([tenantId, agentId, createdAt])
 }
 
 model AuditEvent {
@@ -112,4 +168,78 @@ model AuditEvent {
 
   @@index([tenantId, createdAt])
   @@index([tenantId, resource])
+}
+
+model UsageEvent {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  provider      String
+  model         String
+  // chat | workflow | agent | embedding | knowledge
+  operation     String
+  inputTokens   Int      @default(0)
+  outputTokens  Int      @default(0)
+  // Estimated USD.
+  estimatedCost Float    @default(0)
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+model Document {
+  id          String          @id @default(cuid())
+  tenantId    String
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  title       String
+  // indexing | indexed
+  status      String          @default("indexing")
+  characters  Int             @default(0)
+  chunkCount  Int             @default(0)
+  createdById String
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  chunks      DocumentChunk[]
+
+  @@index([tenantId, createdAt])
+}
+
+// Used only when Qdrant is not configured; otherwise chunks and vectors live in Qdrant.
+model DocumentChunk {
+  id         String   @id @default(cuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  title      String
+  position   Int
+  text       String
+  embedding  Json
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, documentId])
+}
+
+model Subscription {
+  id                   String   @id @default(cuid())
+  tenantId             String   @unique
+  tenant               Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan                 String
+  // Mirrors the Stripe subscription status, e.g. active | past_due | canceled.
+  status               String
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+}
+
+// Processed webhook deliveries, for idempotency.
+model WebhookEvent {
+  id        String   @id @default(cuid())
+  provider  String
+  eventId   String
+  type      String
+  createdAt DateTime @default(now())
+
+  @@unique([provider, eventId])
 }

@@ -1,3 +1,15 @@
-import { getTenantContext, listUsage, requireRole } from "@/lib/backend";
+import { requireContext } from "@/lib/auth";
+import { ADMIN_ROLES } from "@/lib/backend";
+import { errorResponse } from "@/lib/http";
+import { usageSummary } from "@/lib/usage";
+
 export const dynamic = "force-dynamic";
-export async function GET(request: Request) { try { const context = getTenantContext(request); requireRole(context, ["owner", "admin"]); const data = await listUsage(context); return Response.json({ data, totals: { estimatedCost: data.reduce((total, event) => total + event.estimatedCost, 0), inputTokens: data.reduce((total, event) => total + event.inputTokens, 0), outputTokens: data.reduce((total, event) => total + event.outputTokens, 0) } }); } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "FORBIDDEN" }, { status: 403 }); } }
+
+export async function GET() {
+  try {
+    const context = await requireContext(ADMIN_ROLES);
+    return Response.json({ data: await usageSummary(context) });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}

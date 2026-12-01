@@ -15,15 +15,21 @@ Every domain row carries `tenantId`. Production queries must derive tenant ident
 
 ## API domains
 
-- `/api/auth/*`: session, SSO, MFA, SCIM
-- `/api/leads`, `/api/contacts`, `/api/opportunities`: CRM
-- `/api/workflows`, `/api/workflows/:id/runs`: orchestration
+Implemented:
+
+- `/api/auth/*`: NextAuth credentials sign-in and session (email, workspace and password)
+- `/api/leads`: lead capture and listing, with HubSpot sync for website leads
+- `/api/workflows`, `/api/workflows/:id/runs`, `/api/workflows/:id/runs/:runId/approval`: orchestration
 - `/api/agents`, `/api/agents/:id/tasks`: agent runtime
-- `/api/ai/chat`, `/api/ai/embeddings`: AI gateway
+- `/api/ai/chat`: AI gateway
 - `/api/documents`, `/api/knowledge`: document and RAG layer
-- `/api/billing`, `/api/webhooks/stripe`: subscriptions and usage
+- `/api/usage`: token usage and estimated cost
+- `/api/billing`, `/api/webhooks/stripe`: subscriptions
+- `/api/webhooks/hubspot`: CRM events
 - `/api/audit`: governance and compliance
 - `/api/health`: readiness and liveness
+
+Planned: SSO, MFA and SCIM under `/api/auth/*`; `/api/contacts` and `/api/opportunities`; `/api/ai/embeddings`.
 
 ## Security baseline
 
@@ -47,10 +53,17 @@ The web tier remains stateless and scales horizontally. Heavy work moves to work
 
 ## Production checklist
 
+Done in code:
+
+- Tenant, user and role come only from the verified session (`src/lib/auth.ts`); request headers are not trusted.
+- Storage goes through `src/lib/store.ts`, which uses Prisma when `DATABASE_URL` is set.
+- Stripe and HubSpot webhooks verify the provider signature and process each event once.
+
+Still to do:
+
 1. Set all values in `.env.example` through a managed secret store.
-2. Run Prisma migrations in CI/CD before application rollout.
-3. Replace development repository functions in `src/lib/backend.ts` with Prisma repositories.
-4. Verify Auth.js session before accepting tenant identity.
-5. Add Stripe and HubSpot signature verification before enabling webhooks.
-6. Add a durable Redis limiter and queue workers.
-7. Configure OpenTelemetry, error tracking, backups, and incident alerts.
+2. Align the Prisma CLI and client versions, create the initial migration, and run migrations in CI/CD before application rollout.
+3. Move workflow runs and agent tasks from inline execution to queue workers, and emit the domain events described above.
+4. Add user management: sign-up or invitations, password reset, and SSO.
+5. Enable PostgreSQL row-level security for regulated workloads.
+6. Configure OpenTelemetry, error tracking, backups, and incident alerts.
